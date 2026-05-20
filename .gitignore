@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Test / temp output
+tmp/
+
+# Compressed output
+*.cdi
+
+# PGN data files
+*.pgn
+
+# Archives
+*.zip
+
+# Demo files
+demo/
