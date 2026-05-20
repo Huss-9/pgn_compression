@@ -22,7 +22,14 @@ FIELD_NAMES = [
     'WhiteRatingDiff', 'BlackRatingDiff',
 ]
 
-STR_FIELDS = {'Event', 'Site', 'White', 'Black', 'UTCDate', 'ECO', 'Opening', 'TimeControl', 'Termination'}
+STR_FIELDS = {'Event', 'White', 'Black', 'UTCDate', 'ECO', 'Opening', 'TimeControl', 'Termination'}
+
+# Site is *not* in STR_FIELDS: every game on Lichess has a unique URL of the
+# form "https://lichess.org/<8-char base62 id>", so a per-file dictionary
+# would store all 28k URLs once *and* pay 15 bits per game for the index.
+# Instead we hard-code the prefix and emit only the 8-byte suffix per game.
+SITE_PREFIX = 'https://lichess.org/'
+SITE_SUFFIX_LEN = 8
 
 
 def _field_index(name):
@@ -114,6 +121,15 @@ class MetadataCodec:
                 writer.write_bits(h & 0x1F, 5)
                 writer.write_bits(m & 0x3F, 6)
                 writer.write_bits(s & 0x3F, 6)
+            elif field == 'Site':
+                site = game.get('Site', '')
+                if site.startswith(SITE_PREFIX):
+                    suffix = site[len(SITE_PREFIX):]
+                else:
+                    suffix = site
+                suffix = (suffix + '\x00' * SITE_SUFFIX_LEN)[:SITE_SUFFIX_LEN]
+                for ch in suffix:
+                    writer.write_bits(ord(ch) & 0xFF, 8)
             elif field in STR_FIELDS:
                 self._encode_value(field, game.get(field, ''), writer)
             elif field == 'WhiteRatingDiff':
@@ -159,6 +175,11 @@ class MetadataCodec:
                 m = reader.read_bits(6)
                 s = reader.read_bits(6)
                 game[field] = f'{h:02d}:{m:02d}:{s:02d}'
+            elif field == 'Site':
+                chars = []
+                for _ in range(SITE_SUFFIX_LEN):
+                    chars.append(chr(reader.read_bits(8)))
+                game['Site'] = SITE_PREFIX + ''.join(chars).rstrip('\x00')
             elif field in STR_FIELDS:
                 game[field] = self._decode_value(field, reader)
             elif field == 'WhiteRatingDiff':
