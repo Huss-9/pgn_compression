@@ -599,84 +599,124 @@ class Board:
                     moves.pop()
                 else:
                     i += 1
+        return checkers != 0
 
     def _gen_non_king(self, mask, moves):
         self._gen_pawn(mask, moves)
+        # Cache attribute lookups and function refs as locals
+        turn = self.turn
+        occupied = self.occupied
+        us = self.white if turn else self.black
+        them = self.black if turn else self.white
+        pawns_bb = self.pawns
+        _append = moves.append
+        _PSQT = PSQT
+        _PAWN_ATK = PAWN_ATK
+        _NORMAL = NORMAL
 
-        knights = self._us() & self.knights
+        knights = us & self.knights
         while knights:
-            from_sq = lsb(knights)
+            from_sq = (knights & -knights).bit_length() - 1
             targets = KNIGHT_ATTACKS[from_sq] & mask
+            psqt = _PSQT[KNIGHT_I]
+            from_psq = psqt[from_sq ^ 0x38] if turn else psqt[from_sq]
             while targets:
-                to_sq = lsb(targets)
-                moves.append(_normal(self, KNIGHT_I, from_sq, self._is_occupied(to_sq), to_sq))
+                to_sq = (targets & -targets).bit_length() - 1
+                cap = (occupied >> to_sq) & 1
+                mv = (psqt[to_sq ^ 0x38] if turn else psqt[to_sq]) - from_psq
+                dp = 6 if (_PAWN_ATK[turn][to_sq] & pawns_bb & them) == 0 else 4
+                score = (cap << 25) + (dp << 22) + ((512 + mv) << 12) + (to_sq << 6) + from_sq
+                _append((score, _NORMAL, KNIGHT_I, from_sq, cap, to_sq, None))
                 targets &= targets - 1
             knights &= knights - 1
 
-        bishops = self._us() & self.bishops
+        bishops = us & self.bishops
         while bishops:
-            from_sq = lsb(bishops)
-            targets = bishop_attacks(from_sq, self.occupied) & mask
+            from_sq = (bishops & -bishops).bit_length() - 1
+            targets = bishop_attacks(from_sq, occupied) & mask
+            psqt = _PSQT[BISHOP_I]
+            from_psq = psqt[from_sq ^ 0x38] if turn else psqt[from_sq]
             while targets:
-                to_sq = lsb(targets)
-                moves.append(_normal(self, BISHOP_I, from_sq, self._is_occupied(to_sq), to_sq))
+                to_sq = (targets & -targets).bit_length() - 1
+                cap = (occupied >> to_sq) & 1
+                mv = (psqt[to_sq ^ 0x38] if turn else psqt[to_sq]) - from_psq
+                dp = 6 if (_PAWN_ATK[turn][to_sq] & pawns_bb & them) == 0 else 3
+                score = (cap << 25) + (dp << 22) + ((512 + mv) << 12) + (to_sq << 6) + from_sq
+                _append((score, _NORMAL, BISHOP_I, from_sq, cap, to_sq, None))
                 targets &= targets - 1
             bishops &= bishops - 1
 
-        rooks = self._us() & self.rooks
+        rooks = us & self.rooks
         while rooks:
-            from_sq = lsb(rooks)
-            targets = rook_attacks(from_sq, self.occupied) & mask
+            from_sq = (rooks & -rooks).bit_length() - 1
+            targets = rook_attacks(from_sq, occupied) & mask
+            psqt = _PSQT[ROOK_I]
+            from_psq = psqt[from_sq ^ 0x38] if turn else psqt[from_sq]
             while targets:
-                to_sq = lsb(targets)
-                moves.append(_normal(self, ROOK_I, from_sq, self._is_occupied(to_sq), to_sq))
+                to_sq = (targets & -targets).bit_length() - 1
+                cap = (occupied >> to_sq) & 1
+                mv = (psqt[to_sq ^ 0x38] if turn else psqt[to_sq]) - from_psq
+                dp = 6 if (_PAWN_ATK[turn][to_sq] & pawns_bb & them) == 0 else 2
+                score = (cap << 25) + (dp << 22) + ((512 + mv) << 12) + (to_sq << 6) + from_sq
+                _append((score, _NORMAL, ROOK_I, from_sq, cap, to_sq, None))
                 targets &= targets - 1
             rooks &= rooks - 1
 
-        queens = self._us() & self.queens
+        queens = us & self.queens
         while queens:
-            from_sq = lsb(queens)
-            targets = queen_attacks(from_sq, self.occupied) & mask
+            from_sq = (queens & -queens).bit_length() - 1
+            targets = queen_attacks(from_sq, occupied) & mask
+            psqt = _PSQT[QUEEN_I]
+            from_psq = psqt[from_sq ^ 0x38] if turn else psqt[from_sq]
             while targets:
-                to_sq = lsb(targets)
-                moves.append(_normal(self, QUEEN_I, from_sq, self._is_occupied(to_sq), to_sq))
+                to_sq = (targets & -targets).bit_length() - 1
+                cap = (occupied >> to_sq) & 1
+                mv = (psqt[to_sq ^ 0x38] if turn else psqt[to_sq]) - from_psq
+                dp = 6 if (_PAWN_ATK[turn][to_sq] & pawns_bb & them) == 0 else 0
+                score = (cap << 25) + (dp << 22) + ((512 + mv) << 12) + (to_sq << 6) + from_sq
+                _append((score, _NORMAL, QUEEN_I, from_sq, cap, to_sq, None))
                 targets &= targets - 1
             queens &= queens - 1
 
     def _gen_safe_king(self, king, mask, moves):
+        _attacks_to = self._attacks_to
+        not_turn = not self.turn
         targets = KING_ATTACKS[king] & mask
         while targets:
-            to_sq = lsb(targets)
-            if self._attacks_to(to_sq, not self.turn) == 0:
-                moves.append(_normal(self, KING_I, king, self._is_occupied(to_sq), to_sq))
+            to_sq = (targets & -targets).bit_length() - 1
+            if _attacks_to(to_sq, not_turn) == 0:
+                moves.append(_normal(self, KING_I, king, (self.occupied >> to_sq) & 1, to_sq))
             targets &= targets - 1
 
     def _gen_evasions(self, king, checkers, moves):
         sliders = checkers & (self.bishops ^ self.rooks ^ self.queens)
         attacked = 0
         while sliders:
-            slider = lsb(sliders)
+            slider = (sliders & -sliders).bit_length() - 1
             attacked |= RAYS[king][slider] ^ (1 << slider)
             sliders &= sliders - 1
         self._gen_safe_king(king, ~self._us() & ~attacked, moves)
 
         if checkers != 0 and not more_than_one(checkers):
-            checker = lsb(checkers)
+            checker = (checkers & -checkers).bit_length() - 1
             target = BETWEEN[king][checker] | checkers
             self._gen_non_king(target, moves)
 
     def _gen_pawn(self, mask, moves):
-        capturers = self._us() & self.pawns
+        turn = self.turn
+        us = self.white if turn else self.black
+        them = self.black if turn else self.white
+        capturers = us & self.pawns
         while capturers:
-            from_sq = lsb(capturers)
-            targets = pawn_attacks(self.turn, from_sq) & self._them() & mask
+            from_sq = (capturers & -capturers).bit_length() - 1
+            targets = PAWN_ATK[turn][from_sq] & them & mask
             while targets:
-                to_sq = lsb(targets)
+                to_sq = (targets & -targets).bit_length() - 1
                 self._add_pawn_moves(from_sq, True, to_sq, moves)
                 targets &= targets - 1
             capturers &= capturers - 1
 
-        if self.turn:
+        if turn:
             single_moves = ~self.occupied & ((self.white & self.pawns) << 8)
             double_moves = ~self.occupied & (single_moves << 8) & RANKS[3]
         else:
@@ -687,14 +727,14 @@ class Board:
         double_moves &= mask
 
         while single_moves:
-            to_sq = lsb(single_moves)
-            from_sq = to_sq - 8 if self.turn else to_sq + 8
+            to_sq = (single_moves & -single_moves).bit_length() - 1
+            from_sq = to_sq - 8 if turn else to_sq + 8
             self._add_pawn_moves(from_sq, False, to_sq, moves)
             single_moves &= single_moves - 1
 
         while double_moves:
-            to_sq = lsb(double_moves)
-            from_sq = to_sq - 16 if self.turn else to_sq + 16
+            to_sq = (double_moves & -double_moves).bit_length() - 1
+            from_sq = to_sq - 16 if turn else to_sq + 16
             moves.append(_normal(self, PAWN_I, from_sq, False, to_sq))
             double_moves &= double_moves - 1
 
@@ -713,7 +753,7 @@ class Board:
         pawns = self._us() & self.pawns & pawn_attacks(not self.turn, self.ep_square)
         found = False
         while pawns:
-            pawn = lsb(pawns)
+            pawn = (pawns & -pawns).bit_length() - 1
             moves.append(_en_passant(self, pawn, self.ep_square))
             found = True
             pawns &= pawns - 1
@@ -722,17 +762,20 @@ class Board:
     def _gen_castling(self, king, moves):
         rooks = self.castling_rights & RANKS[0 if self.turn else 7]
         while rooks:
-            rook = lsb(rooks)
+            rook = (rooks & -rooks).bit_length() - 1
             path = BETWEEN[king][rook]
             if path & self.occupied:
                 rooks &= rooks - 1
                 continue
             king_to = combine(C1 if rook < king else G1, king)
             king_path = BETWEEN[king][king_to] | (1 << king_to) | (1 << king)
+            _attacks_to = self._attacks_to
+            not_turn = not self.turn
+            occ_no_king = self.occupied ^ (1 << king)
             safe = True
             while king_path:
-                sq = lsb(king_path)
-                if self._attacks_to(sq, not self.turn, self.occupied ^ (1 << king)) != 0:
+                sq = (king_path & -king_path).bit_length() - 1
+                if _attacks_to(sq, not_turn, occ_no_king) != 0:
                     safe = False
                     break
                 king_path &= king_path - 1
@@ -977,6 +1020,15 @@ for _value, (_code, _bits) in enumerate(HUFFMAN_CODES):
         _node = _node[_bit]
     _node['v'] = _value
 
+# Build lookup table for fast decode of short codes
+_HUFFMAN_LUT_BITS = 12
+_HUFFMAN_LUT = [None] * (1 << _HUFFMAN_LUT_BITS)
+for _value, (_code, _bits) in enumerate(HUFFMAN_CODES):
+    if _bits <= _HUFFMAN_LUT_BITS:
+        _padding = _HUFFMAN_LUT_BITS - _bits
+        for _p in range(1 << _padding):
+            _HUFFMAN_LUT[(_code << _padding) | _p] = (_value, _bits)
+
 
 def huffman_encode(value, writer):
     code, bits = HUFFMAN_CODES[value]
@@ -984,6 +1036,48 @@ def huffman_encode(value, writer):
 
 
 def huffman_decode(reader):
+    # Fast path: peek LUT_BITS and use lookup table
+    data = reader.data
+    bp = reader.byte_pos
+    bip = reader.bit_pos
+    avail = (len(data) - bp) * 8 - bip
+    if avail >= _HUFFMAN_LUT_BITS:
+        # Read _HUFFMAN_LUT_BITS without advancing
+        n = _HUFFMAN_LUT_BITS
+        val = 0
+        cbp = bp
+        cbip = bip
+        remaining = n
+        if cbip > 0:
+            a = 8 - cbip
+            if a >= remaining:
+                val = (data[cbp] >> (a - remaining)) & ((1 << remaining) - 1)
+                cbip += remaining
+                if cbip == 8:
+                    cbip = 0
+                    cbp += 1
+                remaining = 0
+            else:
+                val = data[cbp] & ((1 << a) - 1)
+                remaining -= a
+                cbp += 1
+                cbip = 0
+        while remaining >= 8:
+            val = (val << 8) | data[cbp]
+            cbp += 1
+            remaining -= 8
+        if remaining > 0:
+            val = (val << remaining) | (data[cbp] >> (8 - remaining))
+            cbip = remaining
+        entry = _HUFFMAN_LUT[val]
+        if entry is not None:
+            symbol, nbits = entry
+            # Advance by exactly nbits
+            total = bp * 8 + bip + nbits
+            reader.byte_pos = total >> 3
+            reader.bit_pos = total & 7
+            return symbol
+    # Slow path: tree walk
     node = _HUFFMAN_TREE
     while 'v' not in node:
         bit = reader.read_bit()

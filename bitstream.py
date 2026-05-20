@@ -1,6 +1,6 @@
 class BitWriter:
     def __init__(self):
-        self.bits = []
+        self.bits = bytearray()
         self._byte = 0
         self._count = 0
 
@@ -15,8 +15,16 @@ class BitWriter:
     def write_bits(self, value, n):
         if n <= 0:
             return
-        for i in range(n - 1, -1, -1):
-            self.write_bit((value >> i) & 1)
+        # Batch accumulate instead of per-bit loop
+        self._byte = (self._byte << n) | (value & ((1 << n) - 1))
+        self._count += n
+        while self._count >= 8:
+            self._count -= 8
+            self.bits.append((self._byte >> self._count) & 0xFF)
+        if self._count > 0:
+            self._byte &= (1 << self._count) - 1
+        else:
+            self._byte = 0
 
     def write_varlen(self, value):
         self.flush()
@@ -49,6 +57,8 @@ class BitWriter:
 
 
 class BitReader:
+    __slots__ = ('data', 'byte_pos', 'bit_pos')
+
     def __init__(self, data):
         if isinstance(data, (bytes, bytearray)):
             self.data = bytes(data)
@@ -72,8 +82,37 @@ class BitReader:
         if n <= 0:
             return 0
         value = 0
-        for _ in range(n):
-            value = (value << 1) | self.read_bit()
+        remaining = n
+
+        # Consume partial bits from current byte
+        if self.bit_pos > 0:
+            avail = 8 - self.bit_pos
+            if avail >= remaining:
+                value = (self.data[self.byte_pos] >> (avail - remaining)) & ((1 << remaining) - 1)
+                self.bit_pos += remaining
+                if self.bit_pos == 8:
+                    self.bit_pos = 0
+                    self.byte_pos += 1
+                return value
+            value = self.data[self.byte_pos] & ((1 << avail) - 1)
+            remaining -= avail
+            self.byte_pos += 1
+            self.bit_pos = 0
+
+        # Consume full bytes
+        data = self.data
+        bp = self.byte_pos
+        while remaining >= 8:
+            value = (value << 8) | data[bp]
+            bp += 1
+            remaining -= 8
+        self.byte_pos = bp
+
+        # Consume remaining bits from next byte
+        if remaining > 0:
+            value = (value << remaining) | (self.data[self.byte_pos] >> (8 - remaining))
+            self.bit_pos = remaining
+
         return value
 
     def read_varlen(self):
