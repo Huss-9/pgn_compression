@@ -4,7 +4,7 @@ import sys
 import struct
 from bitstream import BitReader
 from metadata import MetadataCodec
-from moves import MoveEncoder
+from moves import MoveEncoder, USE_ARITH, CDI_FLAG_ARITH, reset_arith_decoder
 from deflate import DeflateCodec, CanonicalHuffman
 from pgparse import format_pgn
 from chess_board import Board
@@ -14,6 +14,12 @@ def decompress(input_path, output_path):
     with open(input_path, 'rb') as f:
         magic = f.read(4)
         assert magic == b'CDI\n', f'Bad magic: {magic}'
+        flags = f.read(1)[0]
+        if bool(flags & CDI_FLAG_ARITH) != USE_ARITH:
+            raise ValueError(
+                f'CDI flags=0x{flags:02x} but USE_ARITH={USE_ARITH} '
+                f'(set USE_ARITH env to match file)'
+            )
         remaining = f.read()
         rdr = BitReader(remaining)
         huff_tree = CanonicalHuffman.read_tree(rdr)
@@ -42,6 +48,7 @@ def decompress(input_path, output_path):
         games.append(g)
 
     move_reader = BitReader(move_bytes)
+    reset_arith_decoder()
     board = Board()
     for g in games:
         board.reset()

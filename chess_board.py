@@ -355,6 +355,7 @@ PSQT = [
 
 PAWN_I, KNIGHT_I, BISHOP_I, ROOK_I, QUEEN_I, KING_I = range(6)
 ROLE_SYMBOLS = ['', 'N', 'B', 'R', 'Q', 'K']
+CAPTURE_VAL = (1, 3, 3, 5, 9, 0)  # P, N, B, R, Q, K
 
 # ---------------------------------------------------------------------------
 # Move representation
@@ -362,22 +363,40 @@ ROLE_SYMBOLS = ['', 'N', 'B', 'R', 'Q', 'K']
 NORMAL, EN_PASSANT, CASTLING = range(3)
 
 
+def _cap_score(victim, attacker):
+    s = 6 + (CAPTURE_VAL[victim] - CAPTURE_VAL[attacker])
+    if s < 1:
+        s = 1
+    if s > 15:
+        s = 15
+    return s
+
+
 def _move_score(board, role, from_sq, capture, to_sq, promotion):
     mv = PSQT[role][mirror(to_sq) if board.turn else to_sq] - \
          PSQT[role][mirror(from_sq) if board.turn else from_sq]
-    defending_pawns = pawn_attacks(board.turn, to_sq) & board.pawns & board._them()
-    dp_score = 6 if defending_pawns == 0 else (5 - role)
-    promo_score = (promotion << 26) if promotion is not None else 0
-    cap_score = 1 << 25 if capture else 0
-    return promo_score + cap_score + (dp_score << 22) + ((512 + mv) << 12) + (to_sq << 6) + from_sq
+    if role == PAWN_I:
+        dp_score = 6
+    else:
+        defending_pawns = pawn_attacks(board.turn, to_sq) & board.pawns & board._them()
+        dp_score = 6 if defending_pawns == 0 else (5 - role)
+    cap = _cap_score(board.role_at(to_sq), role) if capture else 0
+    promo_score = (promotion << 29) if promotion is not None else 0
+    return promo_score + (cap << 25) + (dp_score << 22) + ((512 + mv) << 12) + (to_sq << 6) + from_sq
 
 
 def _normal(board, role, from_sq, capture, to_sq, promotion=None):
-    mv = PSQT[role][(to_sq ^ 0x38) if board.turn else to_sq] - \
-         PSQT[role][(from_sq ^ 0x38) if board.turn else from_sq]
-    dp_score = 6 if (PAWN_ATK[board.turn][to_sq] & board.pawns & (board.black if board.turn else board.white)) == 0 else (5 - role)
-    score = ((promotion << 26) if promotion is not None else 0) + \
-            (1 << 25 if capture else 0) + \
+    turn = board.turn
+    mv = PSQT[role][(to_sq ^ 0x38) if turn else to_sq] - \
+         PSQT[role][(from_sq ^ 0x38) if turn else from_sq]
+    if role == PAWN_I:
+        dp_score = 6
+    else:
+        them = board.black if turn else board.white
+        dp_score = 6 if (PAWN_ATK[turn][to_sq] & board.pawns & them) == 0 else (5 - role)
+    cap = _cap_score(board.role_at(to_sq), role) if capture else 0
+    score = ((promotion << 29) if promotion is not None else 0) + \
+            (cap << 25) + \
             (dp_score << 22) + \
             ((512 + mv) << 12) + \
             (to_sq << 6) + from_sq
@@ -385,11 +404,13 @@ def _normal(board, role, from_sq, capture, to_sq, promotion=None):
 
 
 def _promotion(board, from_sq, capture, to_sq, promotion):
-    mv = PSQT[PAWN_I][(to_sq ^ 0x38) if board.turn else to_sq] - \
-         PSQT[PAWN_I][(from_sq ^ 0x38) if board.turn else from_sq]
-    dp_score = 6 if (PAWN_ATK[board.turn][to_sq] & board.pawns & (board.black if board.turn else board.white)) == 0 else 5
-    score = (promotion << 26) + \
-            (1 << 25 if capture else 0) + \
+    turn = board.turn
+    mv = PSQT[PAWN_I][(to_sq ^ 0x38) if turn else to_sq] - \
+         PSQT[PAWN_I][(from_sq ^ 0x38) if turn else from_sq]
+    dp_score = 6
+    cap = _cap_score(board.role_at(to_sq), PAWN_I) if capture else 0
+    score = (promotion << 29) + \
+            (cap << 25) + \
             (dp_score << 22) + \
             ((512 + mv) << 12) + \
             (to_sq << 6) + from_sq
@@ -397,18 +418,22 @@ def _promotion(board, from_sq, capture, to_sq, promotion):
 
 
 def _castle(board, king, rook):
-    mv = PSQT[KING_I][(rook ^ 0x38) if board.turn else rook] - \
-         PSQT[KING_I][(king ^ 0x38) if board.turn else king]
-    dp_score = 6 if (PAWN_ATK[board.turn][rook] & board.pawns & (board.black if board.turn else board.white)) == 0 else 0
+    turn = board.turn
+    mv = PSQT[KING_I][(rook ^ 0x38) if turn else rook] - \
+         PSQT[KING_I][(king ^ 0x38) if turn else king]
+    them = board.black if turn else board.white
+    dp_score = 6 if (PAWN_ATK[turn][rook] & board.pawns & them) == 0 else 0
     score = (dp_score << 22) + ((512 + mv) << 12) + (rook << 6) + king
     return (score, CASTLING, KING_I, king, False, rook, None)
 
 
 def _en_passant(board, capturer, to_sq):
-    mv = PSQT[PAWN_I][(to_sq ^ 0x38) if board.turn else to_sq] - \
-         PSQT[PAWN_I][(capturer ^ 0x38) if board.turn else capturer]
-    dp_score = 6 if (PAWN_ATK[board.turn][to_sq] & board.pawns & (board.black if board.turn else board.white)) == 0 else 5
-    score = (1 << 25) + (dp_score << 22) + ((512 + mv) << 12) + (to_sq << 6) + capturer
+    turn = board.turn
+    mv = PSQT[PAWN_I][(to_sq ^ 0x38) if turn else to_sq] - \
+         PSQT[PAWN_I][(capturer ^ 0x38) if turn else capturer]
+    dp_score = 6
+    cap = _cap_score(0, PAWN_I)
+    score = (cap << 25) + (dp_score << 22) + ((512 + mv) << 12) + (to_sq << 6) + capturer
     return (score, EN_PASSANT, PAWN_I, capturer, True, to_sq, None)
 
 
@@ -603,18 +628,24 @@ class Board:
 
     def _gen_non_king(self, mask, moves):
         self._gen_pawn(mask, moves)
-        # Cache attribute lookups and function refs as locals
         turn = self.turn
         occupied = self.occupied
         us = self.white if turn else self.black
         them = self.black if turn else self.white
         pawns_bb = self.pawns
+        them_pawns = pawns_bb & them
+        them_knights = self.knights & them
+        them_bishops = self.bishops & them
+        them_rooks = self.rooks & them
+        them_queens = self.queens & them
         _append = moves.append
         _PSQT = PSQT
         _PAWN_ATK = PAWN_ATK
         _NORMAL = NORMAL
+        _CAPTURE_VAL = CAPTURE_VAL
 
         knights = us & self.knights
+        attacker_val = _CAPTURE_VAL[KNIGHT_I]
         while knights:
             from_sq = (knights & -knights).bit_length() - 1
             targets = KNIGHT_ATTACKS[from_sq] & mask
@@ -622,15 +653,36 @@ class Board:
             from_psq = psqt[from_sq ^ 0x38] if turn else psqt[from_sq]
             while targets:
                 to_sq = (targets & -targets).bit_length() - 1
-                cap = (occupied >> to_sq) & 1
+                to_bb = 1 << to_sq
+                if to_bb & them:
+                    if to_bb & them_pawns:
+                        victim_val = 1
+                    elif to_bb & them_knights:
+                        victim_val = 3
+                    elif to_bb & them_bishops:
+                        victim_val = 3
+                    elif to_bb & them_rooks:
+                        victim_val = 5
+                    else:
+                        victim_val = 9
+                    cap = 6 + victim_val - attacker_val
+                    if cap < 1:
+                        cap = 1
+                    if cap > 15:
+                        cap = 15
+                    cap_flag = 1
+                else:
+                    cap = 0
+                    cap_flag = 0
                 mv = (psqt[to_sq ^ 0x38] if turn else psqt[to_sq]) - from_psq
                 dp = 6 if (_PAWN_ATK[turn][to_sq] & pawns_bb & them) == 0 else 4
                 score = (cap << 25) + (dp << 22) + ((512 + mv) << 12) + (to_sq << 6) + from_sq
-                _append((score, _NORMAL, KNIGHT_I, from_sq, cap, to_sq, None))
+                _append((score, _NORMAL, KNIGHT_I, from_sq, cap_flag, to_sq, None))
                 targets &= targets - 1
             knights &= knights - 1
 
         bishops = us & self.bishops
+        attacker_val = _CAPTURE_VAL[BISHOP_I]
         while bishops:
             from_sq = (bishops & -bishops).bit_length() - 1
             targets = bishop_attacks(from_sq, occupied) & mask
@@ -638,15 +690,36 @@ class Board:
             from_psq = psqt[from_sq ^ 0x38] if turn else psqt[from_sq]
             while targets:
                 to_sq = (targets & -targets).bit_length() - 1
-                cap = (occupied >> to_sq) & 1
+                to_bb = 1 << to_sq
+                if to_bb & them:
+                    if to_bb & them_pawns:
+                        victim_val = 1
+                    elif to_bb & them_knights:
+                        victim_val = 3
+                    elif to_bb & them_bishops:
+                        victim_val = 3
+                    elif to_bb & them_rooks:
+                        victim_val = 5
+                    else:
+                        victim_val = 9
+                    cap = 6 + victim_val - attacker_val
+                    if cap < 1:
+                        cap = 1
+                    if cap > 15:
+                        cap = 15
+                    cap_flag = 1
+                else:
+                    cap = 0
+                    cap_flag = 0
                 mv = (psqt[to_sq ^ 0x38] if turn else psqt[to_sq]) - from_psq
                 dp = 6 if (_PAWN_ATK[turn][to_sq] & pawns_bb & them) == 0 else 3
                 score = (cap << 25) + (dp << 22) + ((512 + mv) << 12) + (to_sq << 6) + from_sq
-                _append((score, _NORMAL, BISHOP_I, from_sq, cap, to_sq, None))
+                _append((score, _NORMAL, BISHOP_I, from_sq, cap_flag, to_sq, None))
                 targets &= targets - 1
             bishops &= bishops - 1
 
         rooks = us & self.rooks
+        attacker_val = _CAPTURE_VAL[ROOK_I]
         while rooks:
             from_sq = (rooks & -rooks).bit_length() - 1
             targets = rook_attacks(from_sq, occupied) & mask
@@ -654,15 +727,36 @@ class Board:
             from_psq = psqt[from_sq ^ 0x38] if turn else psqt[from_sq]
             while targets:
                 to_sq = (targets & -targets).bit_length() - 1
-                cap = (occupied >> to_sq) & 1
+                to_bb = 1 << to_sq
+                if to_bb & them:
+                    if to_bb & them_pawns:
+                        victim_val = 1
+                    elif to_bb & them_knights:
+                        victim_val = 3
+                    elif to_bb & them_bishops:
+                        victim_val = 3
+                    elif to_bb & them_rooks:
+                        victim_val = 5
+                    else:
+                        victim_val = 9
+                    cap = 6 + victim_val - attacker_val
+                    if cap < 1:
+                        cap = 1
+                    if cap > 15:
+                        cap = 15
+                    cap_flag = 1
+                else:
+                    cap = 0
+                    cap_flag = 0
                 mv = (psqt[to_sq ^ 0x38] if turn else psqt[to_sq]) - from_psq
                 dp = 6 if (_PAWN_ATK[turn][to_sq] & pawns_bb & them) == 0 else 2
                 score = (cap << 25) + (dp << 22) + ((512 + mv) << 12) + (to_sq << 6) + from_sq
-                _append((score, _NORMAL, ROOK_I, from_sq, cap, to_sq, None))
+                _append((score, _NORMAL, ROOK_I, from_sq, cap_flag, to_sq, None))
                 targets &= targets - 1
             rooks &= rooks - 1
 
         queens = us & self.queens
+        attacker_val = _CAPTURE_VAL[QUEEN_I]
         while queens:
             from_sq = (queens & -queens).bit_length() - 1
             targets = queen_attacks(from_sq, occupied) & mask
@@ -670,11 +764,31 @@ class Board:
             from_psq = psqt[from_sq ^ 0x38] if turn else psqt[from_sq]
             while targets:
                 to_sq = (targets & -targets).bit_length() - 1
-                cap = (occupied >> to_sq) & 1
+                to_bb = 1 << to_sq
+                if to_bb & them:
+                    if to_bb & them_pawns:
+                        victim_val = 1
+                    elif to_bb & them_knights:
+                        victim_val = 3
+                    elif to_bb & them_bishops:
+                        victim_val = 3
+                    elif to_bb & them_rooks:
+                        victim_val = 5
+                    else:
+                        victim_val = 9
+                    cap = 6 + victim_val - attacker_val
+                    if cap < 1:
+                        cap = 1
+                    if cap > 15:
+                        cap = 15
+                    cap_flag = 1
+                else:
+                    cap = 0
+                    cap_flag = 0
                 mv = (psqt[to_sq ^ 0x38] if turn else psqt[to_sq]) - from_psq
                 dp = 6 if (_PAWN_ATK[turn][to_sq] & pawns_bb & them) == 0 else 0
                 score = (cap << 25) + (dp << 22) + ((512 + mv) << 12) + (to_sq << 6) + from_sq
-                _append((score, _NORMAL, QUEEN_I, from_sq, cap, to_sq, None))
+                _append((score, _NORMAL, QUEEN_I, from_sq, cap_flag, to_sq, None))
                 targets &= targets - 1
             queens &= queens - 1
 
@@ -948,65 +1062,23 @@ def san(move, legals):
 
 
 # ---------------------------------------------------------------------------
-# Static Huffman codec (precomputed by Lichess on 16M+ games)
+# Static Huffman codec (corpus-tuned)
 # ---------------------------------------------------------------------------
+# AUTO-GENERATED by train_huffman.py - do not edit by hand
+# AUTO-GENERATED by train_huffman.py - do not edit by hand
 HUFFMAN_CODES = [
-    (0, 2), (4, 3), (13, 4), (10, 4), (5, 4), (29, 5), (23, 5), (14, 5),
-    (12, 5), (8, 5), (61, 6), (57, 6), (60, 6), (51, 6), (50, 6), (48, 6),
-    (45, 6), (44, 6), (31, 6), (27, 6), (19, 6), (26, 6), (127, 7), (125, 7),
-    (126, 7), (124, 7), (112, 7), (99, 7), (61, 7), (37, 7), (36, 7), (226, 8),
-    (197, 8), (121, 8), (455, 9), (393, 9), (241, 9), (240, 9), (908, 10),
-    (784, 10), (1818, 11), (1570, 11), (3638, 12), (3142, 12), (7278, 13),
-    (6286, 13), (14558, 14), (12574, 14), (29118, 15), (25150, 15), (58238, 16),
-    (50302, 16), (100607, 17), (232959, 18), (232957, 18), (201212, 18),
-    (465916, 19), (402427, 19), (931835, 20), (931826, 20), (931824, 20),
-    (1863669, 21), (1863654, 21), (1863650, 21), (1609705, 21), (1609704, 21),
-    (3727336, 22), (3727302, 22), (3219415, 22), (3219413, 22), (7454675, 23),
-    (7454622, 23), (7454606, 23), (7454607, 23), (6438828, 23), (14909243, 24),
-    (14909348, 24), (14909247, 24), (14909242, 24), (12877659, 24), (12877651, 24),
-    (12877649, 24), (29818483, 25), (29818481, 25), (29818482, 25), (25755301, 25),
-    (25755316, 25), (25755297, 25), (59636987, 26), (59636985, 26), (59636986, 26),
-    (59636984, 26), (51510635, 26), (119274799, 27), (103021268, 27), (103021269, 27),
-    (119273922, 27), (119273923, 27), (103021203, 27), (238549587, 28),
-    (206042405, 28), (238547843, 28), (238547842, 28), (238547840, 28),
-    (477095682, 29), (412084745, 29), (477095683, 29), (412084744, 29),
-    (412084739, 29), (824169502, 30), (954198374, 30), (954198359, 30),
-    (824169485, 30), (954198370, 30), (824169480, 30), (824169477, 30),
-    (824169472, 30), (824169482, 30), (824169613, 30), (824169619, 30),
-    (824169618, 30), (824169617, 30), (824169616, 30), (824169611, 30),
-    (824169610, 30), (824169609, 30), (824169608, 30), (824169607, 30),
-    (824169606, 30), (824169603, 30), (824169602, 30), (824169499, 30),
-    (824169498, 30), (824169497, 30), (824169496, 30), (824169493, 30),
-    (824169492, 30), (824169605, 30), (824169604, 30), (824169503, 30),
-    (824169501, 30), (824169500, 30), (824169487, 30), (824169486, 30),
-    (824169484, 30), (824169495, 30), (824169494, 30), (824169481, 30),
-    (824169476, 30), (824169475, 30), (824169474, 30), (824169473, 30),
-    (824169483, 30), (824169615, 30), (824169614, 30), (824169612, 30),
-    (1908396733, 31), (1908396735, 31), (1908396706, 31), (1908396767, 31),
-    (1908396708, 31), (1908396729, 31), (1908396762, 31), (1908396754, 31),
-    (1908396752, 31), (1908396730, 31), (1908396683, 31), (1908396682, 31),
-    (1908396681, 31), (1908396680, 31), (1908396679, 31), (1908396678, 31),
-    (1908396677, 31), (1908396676, 31), (1908396759, 31), (1908396758, 31),
-    (1908396757, 31), (1908396756, 31), (1908396727, 31), (1908396726, 31),
-    (1908396693, 31), (1908396692, 31), (1908396725, 31), (1908396724, 31),
-    (1908396695, 31), (1908396694, 31), (1908396721, 31), (1908396720, 31),
-    (1908396691, 31), (1908396690, 31), (1908396781, 31), (1908396780, 31),
-    (1908396779, 31), (1908396778, 31), (1908396775, 31), (1908396774, 31),
-    (1908396689, 31), (1908396688, 31), (1908396771, 31), (1908396770, 31),
-    (1908396769, 31), (1908396768, 31), (1908396777, 31), (1908396776, 31),
-    (1908396687, 31), (1908396686, 31), (1908396675, 31), (1908396674, 31),
-    (1908396685, 31), (1908396684, 31), (1908396751, 31), (1908396750, 31),
-    (1908396673, 31), (1908396672, 31), (1908396761, 31), (1908396760, 31),
-    (1908396773, 31), (1908396772, 31), (1908396717, 31), (1908396716, 31),
-    (1908396723, 31), (1908396722, 31), (1908396713, 31), (1908396712, 31),
-    (1908396783, 31), (1908396782, 31), (1908396747, 31), (1908396746, 31),
-    (1908396739, 31), (1908396738, 31), (1908396715, 31), (1908396714, 31),
-    (1908396745, 31), (1908396744, 31), (1908396743, 31), (1908396742, 31),
-    (1908396737, 31), (1908396736, 31), (1908396732, 31), (1908396711, 31),
-    (1908396710, 31), (1908396734, 31), (1908396707, 31), (1908396705, 31),
-    (1908396704, 31), (1908396766, 31), (1908396709, 31), (1908396765, 31),
-    (1908396764, 31), (1908396728, 31), (1908396763, 31), (1908396753, 31),
-    (1908396755, 31), (1908396731, 31),
+    (0, 2), (2, 3), (6, 4), (7, 4), (8, 4), (18, 5), (19, 5), (20, 5),
+    (21, 5), (22, 5), (46, 6), (47, 6), (48, 6), (49, 6), (50, 6), (51, 6),
+    (52, 6), (53, 6), (54, 6), (55, 6), (56, 6), (57, 6), (58, 6), (118, 7),
+    (119, 7), (120, 7), (121, 7), (122, 7), (123, 7), (124, 7), (250, 8), (251, 8),
+    (252, 8), (506, 9), (507, 9), (508, 9), (1018, 10), (1019, 10), (1020, 10), (1021, 10),
+    (2044, 11), (2045, 11), (4092, 12), (4093, 12), (8188, 13), (8189, 13), (16380, 14), (16381, 14),
+    (32764, 15), (65530, 16), (65531, 16), (65532, 16), (131066, 17), (262134, 18), (262135, 18), (262136, 18),
+    (262137, 18), (1048558, 20), (524276, 19), (1048559, 20), (524277, 19), (1048560, 20), (524278, 19), (1048561, 20),
+    (2097130, 21), (2097131, 21), (2097132, 21), (2097133, 21), (1048562, 20), (1048563, 20), (2097134, 21), (2097135, 21),
+    (2097136, 21), (1048564, 20), (2097137, 21), (2097138, 21), (2097139, 21), (2097140, 21), (2097141, 21), (2097142, 21),
+    (2097143, 21), (2097144, 21), (2097145, 21), (2097146, 21), (2097147, 21), (2097148, 21), (2097149, 21), (2097150, 21),
+    (2097151, 21)
 ]
 
 # Build decode tree

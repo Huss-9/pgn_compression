@@ -8,7 +8,7 @@ import time
 from bitstream import BitWriter, BitReader
 from pgparse import parse_pgn, format_pgn
 from metadata import MetadataCodec
-from moves import MoveEncoder
+from moves import MoveEncoder, USE_ARITH, CDI_FLAG_ARITH
 from chess_board import Board
 from deflate import DeflateCodec, CanonicalHuffman
 
@@ -40,6 +40,8 @@ def compress_pgn(input_path, output_path):
 
     with open(output_path, 'wb') as f:
         f.write(b'CDI\n')
+        flags = CDI_FLAG_ARITH if USE_ARITH else 0x00
+        f.write(bytes([flags]))
         header_writer = BitWriter()
         huff_tree.write_tree(header_writer)
         f.write(header_writer.get_bytes())
@@ -56,6 +58,11 @@ def decompress_pgn(input_path, output_path):
     with open(input_path, 'rb') as f:
         magic = f.read(4)
         assert magic == b'CDI\n', f'Bad magic: {magic}'
+        flags = f.read(1)[0]
+        if bool(flags & CDI_FLAG_ARITH) != USE_ARITH:
+            raise ValueError(
+                f'CDI flags=0x{flags:02x} but USE_ARITH={USE_ARITH}'
+            )
         remaining = f.read()
         rdr = BitReader(remaining)
         huff_tree = CanonicalHuffman.read_tree(rdr)
@@ -83,7 +90,9 @@ def decompress_pgn(input_path, output_path):
         g = meta.decode_game(reader)
         games.append(g)
 
+    from moves import reset_arith_decoder
     move_reader = BitReader(move_bytes)
+    reset_arith_decoder()
     board = Board()
     for g in games:
         board.reset()

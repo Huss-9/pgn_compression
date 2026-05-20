@@ -6,7 +6,7 @@ import struct
 from bitstream import BitWriter
 from pgparse import parse_pgn
 from metadata import MetadataCodec
-from moves import MoveEncoder
+from moves import MoveEncoder, USE_ARITH, CDI_FLAG_ARITH
 from deflate import DeflateCodec
 
 
@@ -36,6 +36,8 @@ def compress(input_path, output_path):
 
     with open(output_path, 'wb') as f:
         f.write(b'CDI\n')
+        flags = CDI_FLAG_ARITH if USE_ARITH else 0x00
+        f.write(bytes([flags]))
         header_writer = BitWriter()
         huff_tree.write_tree(header_writer)
         f.write(header_writer.get_bytes())
