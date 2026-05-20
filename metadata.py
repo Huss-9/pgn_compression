@@ -102,6 +102,8 @@ class MetadataCodec:
         return self.dicts.get(field, [''])[min(idx, len(self.dicts.get(field, [''])) - 1)]
 
     def encode_game(self, game, writer):
+        move_count = len(game.get('_moves', []))
+        writer.write_bits(move_count, 9)
         for field in FIELD_NAMES:
             if field == 'Result':
                 continue
@@ -164,6 +166,7 @@ class MetadataCodec:
 
     def decode_game(self, reader):
         game = {}
+        game['_move_count'] = reader.read_bits(9)
         for field in FIELD_NAMES:
             if field == 'Result':
                 continue

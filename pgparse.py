@@ -3,7 +3,7 @@ import re
 _HEADER_RE = re.compile(r'\[(\w+)\s+"(.*?)"\]')
 _EVAL_STRIP_RE = re.compile(r'\{[^}]*\}')
 _MOVE_RE = re.compile(
-    r'\b(?:[KQRBN]?[a-h]??[1-8]??x?[a-h][1-8](?:=[QRBN])?[\+#]?|O-O(?:-O)?)[?!]{0,2}(?=\s|$)'
+    r'\b(?:[KQRBN]?[a-h]??[1-8]??x?[a-h][1-8](?:=[QRBN])?[\+#]?|O-O(?:-O)?[\+#]?)[?!]{0,2}(?=\s|$)'
 )
 
 
